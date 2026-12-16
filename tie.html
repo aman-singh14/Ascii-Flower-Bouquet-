@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Almost</title>
+<style>
+  body { background: black; margin: 0; overflow: hidden; }
+  main { position: absolute; inset: 0; margin: auto; width: min(100vw, 200vh); aspect-ratio: 2; }
+  canvas, img { position: absolute; inset: 0; width: 100%; height: 100%; }
+</style>
+<main aria-label="Two hands reaching for each other, joined by a shimmering green thread">
+  <canvas id="thread" width="3548" height="1774"></canvas>
+  <img id="photo" src="hands.png" alt="Two reaching hands wearing beaded bracelets">
+  <canvas id="hands" width="1774" height="887"></canvas>
+</main>
+<script type="module">
+const photo = document.querySelector('#photo');
+await photo.decode();
+const hands = document.querySelector('#hands');
+const gl = hands.getContext('webgl2', {alpha:true, antialias:true});
+const thread = document.querySelector('#thread').getContext('2d');
+thread.scale(2, 2);
+const width = 1774, height = 887;
+const tau = 2*Math.PI;
+
+// Landmarks on the photographed surface. Each chain starts at a knuckle
+// and ends at the pad, with a local radius for each cross-section.
+const rigs = [
+  {
+    wrist: [153,394], clasp: [130,525],
+    fingers: [
+      [[505,319,60],[676,347,42],[781,374,34],[847,390,29]],
+      [[462,367,65],[639,458,51],[680,566,35],[686,638,29]],
+      [[389,412,61],[557,546,46],[564,640,34],[539,699,24]],
+      [[326,461,60],[456,599,42],[460,651,32],[441,683,20]]
+    ]
+  },
+  {
+    wrist: [1640,292], clasp: [1658,381],
+    fingers: [
+      [[1287,303,43],[1099,336,35],[988,367,28],[930,386,22]],
+      [[1313,333,53],[1119,427,36],[1071,519,29],[1052,581,24]],
+      [[1360,368,57],[1183,475,36],[1157,568,28],[1163,629,20]],
+      [[1411,401,48],[1285,523,32],[1252,588,24],[1234,628,18]]
+    ]
+  }
+];
+
+function smooth(a,b,x) {
+  const t = Math.max(0,Math.min(1,(x-a)/(b-a)));
+  return t*t*(3-2*t);
+}
+
+// Fit a dorsal surface to the palm and rounded phalanges. Skin vertices
+// carry joint weights, so bends happen around the interior bone axes.
+function vertex(rig,x,y) {
+  let best = Infinity, second = Infinity, finger = 0, along = 0, radial = 0, radius = 0;
+  for (let f=0; f<4; f++) {
+    const chain = rig.fingers[f];
+    let nearest = Infinity, progress = 0, section = 0;
+    for (let j=0; j<3; j++) {
+      const [ax,ay,ar] = chain[j], [bx,by,br] = chain[j+1];
+      const dx = bx-ax, dy = by-ay;
+      const t = Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy)));
+      const r = ar+(br-ar)*t;
+      const d = ((x-ax-t*dx)**2 + (y-ay-t*dy)**2)/(r*r);
+      if (d < nearest) {
+        nearest = d;
+        progress = j+t;
+        section = r;
+      }
+    }
+    if (nearest < best) {
+      second = best;
+      best = nearest;
+      finger = f;
+      along = progress;
+      radial = Math.sqrt(Math.max(0,1-best));
+      radius = section;
+    } else {
+      second = Math.min(second,nearest);
+    }
+  }
+  const wristY = rig.wrist[1];
+  const palm = 83*Math.sqrt(Math.max(0,1-((y-wristY)/158)**2));
+  const separation = smooth(0,1.25,second-best);
+  const base = smooth(0,.67,along) * separation;
+  const z = palm*(1-base) + base*(radius*radial + 15-9*finger);
+  return [x,y,z,finger,base,base*smooth(.74,1.28,along),base*smooth(1.72,2.28,along)];
+}
+
+function mesh(rig, start, end) {
+  const vertices = [], indices = [];
+  const stride = 4;
+  const columns = Math.ceil((end-start)/stride)+1;
+  for (let y=100; y<=748; y+=stride) {
+    for (let i=0; i<columns; i++) {
+      const n = vertices.length/7;
+      vertices.push(...vertex(rig,Math.min(end,start+i*stride),y));
+      if (i && y>100) {
+        indices.push(n-columns-1,n-columns,n, n-columns-1,n,n-1);
+      }
+    }
+  }
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0,3,gl.FLOAT,false,28,0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1,4,gl.FLOAT,false,28,12);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(indices),gl.STATIC_DRAW);
+  return {vao,count:indices.length};
+}
+
+function shader(type,source) {
+  const stage = gl.createShader(type);
+  gl.shaderSource(stage,source);
+  gl.compileShader(stage);
+  if (!gl.getShaderParameter(stage,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(stage));
+  return stage;
+}
+
+function renderer() {
+  const program = gl.createProgram();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec3 position;
+    layout(location=1) in vec4 skin;
+    uniform vec2 wrist;
+    uniform vec2 joints[12];
+    uniform vec3 bends[4];
+    uniform vec4 pose;
+    out vec2 uv;
+    out vec3 world;
+    vec3 turn(vec3 p, vec3 center, float roll, float pitch) {
+      vec3 q = p-center;
+      q.yz = mat2(cos(pitch),sin(pitch),-sin(pitch),cos(pitch))*q.yz;
+      q.xy = mat2(cos(roll),sin(roll),-sin(roll),cos(roll))*q.xy;
+      return center+q;
+    }
+    void main() {
+      uv = position.xy / vec2(1774.,887.);
+      vec3 p = position;
+      int f = int(skin.x);
+      for (int j=2; j>=0; j--) {
+        float angle = bends[f][j]*skin[j+1];
+        p = turn(p,vec3(joints[3*f+j],15.-9.*float(f)),angle,angle*.49);
+      }
+      float forearm = smoothstep(0.,125.,min(position.x,1774.-position.x));
+      p = turn(p,vec3(wrist,0.),pose.z*forearm,pose.w*forearm);
+      // Let the withdrawing arms travel beyond the frame. Only the
+      // small inward movement needs a falloff at the cropped edges.
+      float inward = position.x < 887. ? pose.x : -pose.x;
+      p.x += pose.x * (inward > 0. ? forearm : 1.);
+      p.y += pose.y;
+      world = p;
+      gl_Position = vec4(p.x/887.-1.,1.-p.y/443.5,-p.z/512.,1.);
+    }`));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    in vec2 uv;
+    in vec3 world;
+    uniform sampler2D photo;
+    out vec4 color;
+    void main() {
+      vec3 rgb = texture(photo,uv).rgb;
+      float value = max(rgb.r,max(rgb.g,rgb.b));
+      if (value < .014) discard;
+      vec3 normal = normalize(cross(dFdy(world),dFdx(world)));
+      float highlight = max(0.,dot(normal,normalize(vec3(-.15,-.6,1.))));
+      rgb *= .96+.08*highlight;
+      rgb += .025*pow(highlight,18.)*value;
+      color = vec4(rgb,smoothstep(.014,.034,value));
+    }`));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  gl.enable(gl.DEPTH_TEST);
+  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,photo);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+  const meshes = [mesh(rigs[0],0,889),mesh(rigs[1],889,width)];
+  const uniform = name => gl.getUniformLocation(program,name);
+  const wrist = uniform('wrist'), joints = uniform('joints[0]');
+  const pose = uniform('pose'), bends = uniform('bends[0]');
+  return states => {
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    meshes.forEach(({vao,count},i) => {
+      gl.bindVertexArray(vao);
+      gl.uniform2fv(wrist,rigs[i].wrist);
+      gl.uniform2fv(joints,rigs[i].fingers.flatMap(chain=>chain.slice(0,3).flatMap(p=>p.slice(0,2))));
+      gl.uniform4fv(pose,states[i].pose);
+      gl.uniform3fv(bends,states[i].bends);
+      gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);
+    });
+  };
+}
+
+function gesture(time,i) {
+  const sign = i ? -1 : 1;
+  const phase = time + (i ? -.13 : .10);
+  const ease = angle => .5+.5*Math.cos(angle);
+  const reach = ease(phase + .18*Math.sin(phase-1.7));
+  const draw = ease(phase+.31-.21*Math.sin(phase));
+  const pause = ease(phase-.19);
+  const pose = [sign*(93*draw-80), (i ? -1 : 1)*(1-reach)*18,
+                sign*(.033*(1-reach)-.006), sign*.045*Math.sin(phase)];
+  const bends = [
+    .062*(1-reach), .135*(1-pause), .16*(1-ease(phase-.41)),
+    .016*Math.sin(phase), .078*(ease(phase+.84)-.5), .102*(pause-.5),
+    .021*Math.sin(phase+.85), .068*(pause-.5), .09*(ease(phase-.68)-.5),
+    .018*Math.sin(phase+1.4), .054*(ease(phase-.73)-.5), .075*(reach-.5)
+  ].map(angle=>angle*sign);
+  const [wx,wy] = rigs[i].wrist, [cx,cy] = rigs[i].clasp;
+  const x = cx-wx, y = (cy-wy)*Math.cos(pose[3]);
+  const c = Math.cos(pose[2]), s = Math.sin(pose[2]);
+  return {pose,bends,anchor:[wx+pose[0]+x*c-y*s,wy+pose[1]+x*s+y*c]};
+}
+
+function strand([ax,ay],[bx,by],time) {
+  const span = bx-ax, rise = by-ay, length = 1714;
+  const ratio = Math.sqrt(length*length-rise*rise)/span;
+  let low=0, high=3;
+  for (let i=0; i<22; i++) {
+    const u = (low+high)/2;
+    if (Math.sinh(u)/u < ratio) low=u;
+    else high=u;
+  }
+  const curvature = span/(low+high);
+  const offset = -Math.atanh(rise/length)-(low+high)/2;
+  const start = Math.cosh(offset);
+  const glint = .5-.5*Math.cos(time+.95);
+  const gradient = thread.createLinearGradient(ax,0,bx,0);
+  for (let i=0; i<=160; i++) {
+    const t = i/160;
+    const arc = curvature*(Math.sinh(offset+t*span/curvature)-Math.sinh(offset))/length;
+    const shine = Math.exp(-(((arc-glint)/.047)**2));
+    const rgb = [182-167*t,246-123*t,177-102*t];
+    const color = rgb.map((v,k)=>Math.round(v+([241,255,220][k]-v)*shine));
+    gradient.addColorStop(t,'rgb('+color.join(',')+')');
+  }
+  thread.clearRect(0,0,width,height);
+  thread.strokeStyle = gradient;
+  thread.lineWidth = 3;
+  thread.beginPath();
+  for (let x=0; x<=span; x+=2) {
+    thread.lineTo(ax+x,ay+curvature*(start-Math.cosh(offset+x/curvature)));
+  }
+  thread.lineTo(bx,by);
+  thread.stroke();
+}
+
+const draw = gl && renderer();
+if (draw) photo.hidden = true;
+const start = performance.now();
+function animate(now) {
+  const phase = (now-start)*tau/6800;
+  const states = rigs.map((_,i)=>gesture(phase,i));
+  if (draw) draw(states);
+  const anchors = draw ? states.map(state=>state.anchor) : rigs.map(rig=>rig.clasp);
+  strand(...anchors,phase);
+  requestAnimationFrame(animate);
+}
+animate(start);
+</script>
+</html>

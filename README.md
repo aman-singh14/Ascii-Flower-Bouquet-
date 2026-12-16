@@ -50,3 +50,9 @@ Every part of the bouquet is a set of 3D points. Each frame the points get rotat
 ---
 
 Follow me on TikTok [@alishsharma](https://www.tiktok.com/@alishsharma) for more terminal stuff.
+
+## Almost — ASCII still
+
+Run `python3 tie.py` in a terminal with at least 156 columns and 29 rows.
+The script contains the artwork as plain text and uses ANSI colors for
+shading. Redirect the output to a file to get plain ASCII without color codes.
