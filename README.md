@@ -51,8 +51,34 @@ Every part of the bouquet is a set of 3D points. Each frame the points get rotat
 
 Follow me on TikTok [@alishsharma](https://www.tiktok.com/@alishsharma) for more terminal stuff.
 
-## Almost — ASCII still
+## Almost — reaching hands
 
-Run `python3 tie.py` in a terminal with at least 156 columns and 29 rows.
-The script contains the artwork as plain text and uses ANSI colors for
-shading. Redirect the output to a file to get plain ASCII without color codes.
+Run `python3 tie.py` (it needs numpy: `pip install numpy`). It fills your
+terminal and animates until you press `Ctrl+C`: the two hands reach for each
+other and drift apart, never quite touching. Each arm glides in and rises or
+lowers, the wrist follows a moment later, and every finger bends at all three
+of its joints, each joint easing and settling on its own, so the curled
+fingers fold and unfurl like real ones. At the closest point the index finger
+lifts, stretches and trembles toward the other hand. The left bracelet is
+cream and light green beads and the right one black and dark green, each bead
+drawn on its own with a round outline, shading and a highlight. Between them
+hangs a thick, twisted green cord that sways with the hands, glowing with soft
+light and drifting specks, while a shimmer swings along it like a pendulum and
+each bracelet glows as it arrives. Make the window big or zoom out for the most
+detail. It needs a terminal with true color (Windows Terminal, VS Code, iTerm2
+and most Linux terminals). Redirect the output to a file to get a plain ASCII
+still; set `TIE_WIDTH` to pick its width.
+
+How it works: every frame, the photo `hands.png` is bent into the new pose and
+turned into ASCII from scratch. That's why the motion is continuous instead of
+jumping a column at a time. Each character cell is matched against the real
+shapes of the characters, so finger outlines, knuckle creases and arm hair
+become the strokes that follow them, and the light falls off from white gold
+to black. A curled finger can pass over its neighbour, so each finger's bend is
+worked out separately and the right one shows. The beads are drawn straight
+into the character grid, each in a contact shadow on the wrist.
+
+To change the motion (speed, how far the hands draw back, the finger curl, the
+bead colors, the thread), edit the settings at the top of `tie_template.py` and run
+`python make_tie.py` (needs Pillow and numpy) to rebuild `tie.py`. The settings
+also sit at the top of `tie.py` itself if you only want to experiment.
